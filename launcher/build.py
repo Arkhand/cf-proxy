@@ -32,9 +32,10 @@ DIST = ROOT / "dist" / "cf-proxy-launcher"
 # Lo que el proxy necesita en runtime. Se listan a mano para no arrastrar
 # mta_archives, .env, node_modules ni el historial de git.
 # xs-security.json: el proxy lo lee para avisar si el puerto del perfil no
-# esta en las redirect-uris del XSUAA.
+# esta en las redirect-uris del XSUAA, y `resources create` lo usa para crear
+# el cf-dest-xsuaa suelto. cf-dest-app: el codigo que `resources create app` pushea.
 PROXY_FILES = ["server.js", "tunnel.js", "package.json", "README.md", "xs-security.json"]
-PROXY_DIRS = ["bin", "lib", "webapp"]
+PROXY_DIRS = ["bin", "lib", "webapp", "cf-dest-app"]
 
 # La guia para el que recibe el paquete. Se edita en launcher/LEEME.md.
 LEEME = ROOT / "LEEME.md"

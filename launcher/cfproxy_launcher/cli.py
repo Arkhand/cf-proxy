@@ -107,9 +107,17 @@ class Cli:
         `cf` con la sesion del perfil (p.ej. el deploy del .mtar), mostrando
         cada linea mientras corre. El wrapper exige que el org sea el del perfil.
         """
+        return self._stream(["cf", name, "--", *cf_args], on_line)
+
+    def create_resources(self, name: str, ids: list, on_line) -> bool:
+        """Piezas propias sueltas (`resources create`): xsuaa, connectivity, app."""
+        return self._stream(["resources", "create", name, *ids], on_line)
+
+    def _stream(self, args: list, on_line) -> bool:
+        """Un comando de la consola mostrando cada linea mientras corre. True si salio con 0."""
         try:
             proc = subprocess.Popen(
-                ["node", self.script, "cf", name, "--", *cf_args], stdout=subprocess.PIPE,
+                ["node", self.script, *args], stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, bufsize=1, creationflags=_NO_WINDOW,
                 cwd=str(self.proxy_dir), encoding="utf-8", errors="replace")
         except FileNotFoundError:

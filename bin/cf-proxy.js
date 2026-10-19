@@ -35,6 +35,8 @@
  *   tunnels stop <t>
  *   tunnels logs <t> [-f]
  *   cf <p> -- <args de cf>                     `cf` con la sesion del perfil (deploy, undeploy...)
+ *   resources create <p> <pieza>...            crea piezas propias sueltas: xsuaa, connectivity, app
+ *                                              (las que /__health lista en `missing`)
  */
 const fs = require("fs");
 const path = require("path");
@@ -45,6 +47,7 @@ const runs = require("../lib/runs");
 const sessions = require("../lib/sessions");
 const targetfile = require("../lib/targetfile");
 const tunnels = require("../lib/tunnels");
+const resources = require("../lib/resources");
 
 /**
  * cf de este comando en una copia privada de la sesion del perfil. Al salir
@@ -452,7 +455,9 @@ async function describeRuns(only) {
 			log: r.log,
 			status: s.status,
 			onPremise: s.health ? s.health.onPremise : null,
-			login: describeLogin(r, s.health)
+			login: describeLogin(r, s.health),
+			// null = no se sabe (no respondio, o es un server anterior); [] = no falta nada.
+			missing: s.health && Array.isArray(s.health.missing) ? s.health.missing : null
 		};
 	}));
 }
@@ -623,7 +628,29 @@ async function cmdCf() {
 	const p = requireProfile(positional[1], false);
 	if (!rest.length) die(EXIT.USAGE, "Falta el comando de cf despues de `--`.", { hint: `Ej.: cf-proxy cf ${p.name} -- target` });
 
-	// Un proyecto con .cf-target declara su cuenta: este wrapper no puede servir para salir de ella.
+	guardDeclaredTarget(p);
+
+	// La sesion es del usuario y la comparten cf-target y otros perfiles: no se cambia desde aca.
+	if (["login", "auth", "api", "logout"].includes(String(rest[0]).toLowerCase())) {
+		die(EXIT.USAGE, `\`cf ${rest[0]}\` por el wrapper cambiaria la sesion compartida.`, { hint: `Usar: cf-proxy login ${p.name}` });
+	}
+	useSession(p);
+
+	// Nunca salir del org del perfil: es lo que evita repetir el incidente de BMS.
+	const oi = rest.findIndex((a) => a === "-o");
+	if (["target", "login"].includes(rest[0]) && oi !== -1 && rest[oi + 1] !== p.org) {
+		die(EXIT.USAGE, `El perfil ${p.name} es del org ${p.org}; no se puede apuntar a ${rest[oi + 1]}. Usar el perfil de esa subcuenta.`);
+	}
+
+	const where = NO_SESSION_OK.includes(rest[0]) ? "(sin chequear sesion)" : await enterProfileSpace(p);
+
+	// A stderr, para no ensuciar la salida de `cf` si se la redirige.
+	console.error(`[cf-proxy] perfil ${p.name} -> ${where}`);
+	process.exit(await cf.passthrough(rest));
+}
+
+/** Un proyecto con .cf-target declara su cuenta: el perfil no puede servir para salir de ella. */
+function guardDeclaredTarget(p) {
 	let declared = null;
 	try {
 		declared = targetfile.loadTarget(process.cwd());
@@ -639,37 +666,51 @@ async function cmdCf() {
 				{ hint: "En este proyecto: cf-target -- <args>" });
 		}
 	}
+}
 
-	// La sesion es del usuario y la comparten cf-target y otros perfiles: no se cambia desde aca.
-	if (["login", "auth", "api", "logout"].includes(String(rest[0]).toLowerCase())) {
-		die(EXIT.USAGE, `\`cf ${rest[0]}\` por el wrapper cambiaria la sesion compartida.`, { hint: `Usar: cf-proxy login ${p.name}` });
+/**
+ * Sesion del perfil verificada y apuntada a su org/space (useSession antes).
+ * La copia es de esta corrida: el org/space del perfil se pone aca, no se
+ * hereda del ultimo login (que pudo ser de otro org del mismo usuario).
+ */
+async function enterProfileSpace(p) {
+	const session = await cf.checkLogin();
+	if (!session.ok) die(EXIT.NO_SESSION, `El perfil ${p.name} no tiene sesion.`, { hint: `cf-proxy login ${p.name}` });
+	if (p.user && String(session.user).toLowerCase() !== p.user.toLowerCase()) {
+		die(EXIT.MISMATCH, `La sesion es de ${session.user}, el perfil ${p.name} es de ${p.user}.`, { hint: `cf-proxy login ${p.name}` });
 	}
+	const targeted = await cf.setTarget(p.org, p.space);
+	if (!targeted.ok && targeted.expired) die(EXIT.NO_SESSION, `La sesion del perfil ${p.name} vencio.`, { hint: `cf-proxy login ${p.name}` });
+	if (!targeted.ok) die(EXIT.ERROR, `No se pudo apuntar a ${p.org} / ${p.space}: ${targeted.error}`);
+	return `${session.api} / ${p.org} / ${p.space}`;
+}
+
+// ============================================================================
+// resources create <p> <pieza>... : piezas propias sueltas (lib/resources.js)
+// ============================================================================
+async function cmdResources() {
+	const sub = positional[1];
+	if (sub !== "create") die(EXIT.USAGE, `Subcomando desconocido: resources ${sub || ""}`.trim(), { hint: "Uso: cf-proxy resources create <p> <pieza>..." });
+	const p = requireProfile(positional[2], false);
+	const ids = positional.slice(3);
+	const unknown = ids.filter((id) => !resources.ITEMS[id]);
+	if (!ids.length || unknown.length) {
+		die(EXIT.USAGE, unknown.length ? `Pieza desconocida: ${unknown.join(", ")}.` : "Falta que piezas crear.",
+			{ hint: `Piezas: ${resources.ORDER.join(", ")}` });
+	}
+	guardDeclaredTarget(p);
 	useSession(p);
+	const where = await enterProfileSpace(p);
+	// El progreso va a stderr cuando la salida es JSON, para que la ultima linea sea el objeto.
+	const log = JSON_OUT ? (m) => console.error(m) : (m) => console.log(m);
+	log(`[cf-proxy] perfil ${p.name} -> ${where}`);
 
-	// Nunca salir del org del perfil: es lo que evita repetir el incidente de BMS.
-	const oi = rest.findIndex((a) => a === "-o");
-	if (["target", "login"].includes(rest[0]) && oi !== -1 && rest[oi + 1] !== p.org) {
-		die(EXIT.USAGE, `El perfil ${p.name} es del org ${p.org}; no se puede apuntar a ${rest[oi + 1]}. Usar el perfil de esa subcuenta.`);
+	const result = await resources.create(ids, { log, run: (args) => cf.passthrough(args, { stdio: JSON_OUT ? ["ignore", 2, 2] : "inherit" }) });
+	if (!result.ok) {
+		die(EXIT.ERROR, `Fallo \`${result.failed.command}\` (codigo ${result.failed.code}).`, { failed: result.failed.id });
 	}
-
-	let where = "(sin chequear sesion)";
-	if (!NO_SESSION_OK.includes(rest[0])) {
-		const session = await cf.checkLogin();
-		if (!session.ok) die(EXIT.NO_SESSION, `El perfil ${p.name} no tiene sesion.`, { hint: `cf-proxy login ${p.name}` });
-		if (p.user && String(session.user).toLowerCase() !== p.user.toLowerCase()) {
-			die(EXIT.MISMATCH, `La sesion es de ${session.user}, el perfil ${p.name} es de ${p.user}.`, { hint: `cf-proxy login ${p.name}` });
-		}
-		// La copia es de esta corrida: el org/space del perfil se pone aca, no se
-		// hereda del ultimo login (que pudo ser de otro org del mismo usuario).
-		const targeted = await cf.setTarget(p.org, p.space);
-		if (!targeted.ok && targeted.expired) die(EXIT.NO_SESSION, `La sesion del perfil ${p.name} vencio.`, { hint: `cf-proxy login ${p.name}` });
-		if (!targeted.ok) die(EXIT.ERROR, `No se pudo apuntar a ${p.org} / ${p.space}: ${targeted.error}`);
-		where = `${session.api} / ${p.org} / ${p.space}`;
-	}
-
-	// A stderr, para no ensuciar la salida de `cf` si se la redirige.
-	console.error(`[cf-proxy] perfil ${p.name} -> ${where}`);
-	process.exit(await cf.passthrough(rest));
+	done({ created: ids }, () => console.log(`
+OK  creado: ${ids.map((id) => resources.ITEMS[id].resource).join(", ")}. Reiniciar el proxy para usarlo: cf-proxy stop ${p.name} && cf-proxy start ${p.name}`));
 }
 
 // ============================================================================
@@ -683,6 +724,7 @@ const COMMANDS = {
 	status: cmdPs,
 	logs: cmdLogs,
 	tunnels: cmdTunnels,
+	resources: cmdResources,
 	cf: cmdCf
 };
 

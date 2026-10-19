@@ -26,6 +26,9 @@ const save = () => { fs.mkdirSync(path.dirname(sessionFile), { recursive: true }
 const flag = (f) => (args.indexOf(f) !== -1 ? args[args.indexOf(f) + 1] : undefined);
 const out = (text, code = 0) => { process.stdout.write(text + "\n"); process.exit(code); };
 
+// FAKE_CF_FAIL="<texto>": falla cualquier comando cuya linea lo contenga (cortes a mitad de camino).
+if (process.env.FAKE_CF_FAIL && args.join(" ").includes(process.env.FAKE_CF_FAIL)) out("FAILED", 1);
+
 switch (args[0]) {
 	case "--version":
 	case "version":
@@ -59,6 +62,11 @@ switch (args[0]) {
 			save();
 		}
 		out(`API endpoint:   ${s.api}\nuser:           ${s.user}\norg:            ${s.org || ""}\nspace:          ${s.space || ""}`);
+		break;
+	case "app":
+		// `cf app <nombre>`: existe solo si esta en FAKE_CF_APPS (separadas por coma).
+		if (!(process.env.FAKE_CF_APPS || "").split(",").includes(args[1])) out(`App '${args[1]}' not found.\nFAILED`, 1);
+		out(`name: ${args[1]}\nrequested state: stopped`);
 		break;
 	case "space":
 		// `cf space <nombre> --guid`

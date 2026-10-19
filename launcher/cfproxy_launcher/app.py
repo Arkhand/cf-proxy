@@ -16,7 +16,8 @@ Lo que hace, en orden:
      login; si el space no tiene los recursos, ofrece desplegar el .mtar con
      el wrapper del perfil (nunca con la sesion global de `cf`).
   4. Cada corrida en su pestana: health, log en vivo, abrir pagina, detener,
-     cerrar.
+     cerrar, y crear las instancias propias que le falten (xsuaa, connectivity,
+     app del tunel) sueltas o con el .mtar entero.
   5. Tuneles a servicios del space (p.ej. PostgreSQL): alta, edicion, borrado,
      iniciar y detener. Su estado sale del mismo `ps`.
 
@@ -511,7 +512,10 @@ class LauncherApp(tk.Tk):
                 f"Se borra con: cf-proxy cf {p['name']} -- undeploy cf-dest --delete-services -f",
                 parent=self):
             return
+        self.deploy(p, then=lambda: self.start(p))
 
+    def deploy(self, p, then):
+        """Despliega el .mtar completo en el space del perfil; `then` corre si sale bien."""
         self.status_var.set(f"Desplegando recursos en {p['org']} / {p['space']}…")
         self._say(f"> cf-proxy cf {p['name']} -- deploy {self.mtar.name} -f", "info")
 
@@ -521,9 +525,30 @@ class LauncherApp(tk.Tk):
                 self._ui(lambda: self.status_var.set("Deploy fallido."))
                 return
             self._say("OK  recursos desplegados.", "ok")
-            self._ui(lambda: self.start(p))
+            self._ui(then)
 
         self._background(work)
+
+    def create_resources(self, p, ids, then):
+        """Crea solo las piezas pedidas (`resources create`); `then` corre si sale bien."""
+        self.status_var.set(f"Creando instancias en {p['org']} / {p['space']}…")
+        self._say(f"> cf-proxy resources create {p['name']} {' '.join(ids)}", "info")
+
+        def work():
+            if not self.cli.create_resources(p["name"], ids, self._say):
+                self._say("No se pudieron crear todas las piezas. Ver la salida.", "err")
+                self._ui(lambda: self.status_var.set("Creación de instancias fallida."))
+                return
+            self._say("OK  instancias creadas.", "ok")
+            self._ui(then)
+
+        self._background(work)
+
+    def restart(self, name):
+        """Detener y volver a iniciar: el proxy descubre los recursos solo al arrancar."""
+        p = next((x for x in self.profiles if x["name"] == name), None)
+        if p:
+            self.stop(name, then=lambda: self.start(p))
 
     # -----------------------------------------------------------------
     # PASO 4 - Corridas: una pestana por proxy vivo, de cualquier origen
@@ -841,7 +866,7 @@ class RunTab(ttk.Frame):
 
         self.info_var = tk.StringVar()
         tk.Label(head, textvariable=self.info_var, font=app.fonts["small"], background=theme.SURFACE,
-                 foreground=theme.MUTED).grid(row=2, column=0, sticky="w", pady=(px(4), 0))
+                 foreground=theme.MUTED).grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
         # Login de usuario (XSUAA): sin el, las destinations PrincipalPropagation
         # y OAuth2UserTokenExchange fallan. Se avisa aca antes de que pase.
         self.login_var = tk.StringVar()
@@ -852,10 +877,15 @@ class RunTab(ttk.Frame):
         head.bind("<Configure>", lambda e: self.login_label.configure(wraplength=max(px(300), e.width - px(30))))
 
         buttons = tk.Frame(head, background=theme.SURFACE)
-        buttons.grid(row=0, column=1, rowspan=3, sticky="ne")
+        # Dos filas: la tercera (info) va a todo el ancho, para que los botones no la corten.
+        buttons.grid(row=0, column=1, rowspan=2, sticky="ne")
         self.open_btn = ttk.Button(buttons, text="Abrir página", style="Accent.TButton",
                                    command=lambda: webbrowser.open(self.run["url"]))
         self.open_btn.pack(side="left")
+        # Se habilita cuando /__health dice que faltan piezas propias (lib/resources.js).
+        self.create_btn = ttk.Button(buttons, text="Crear instancias", state="disabled",
+                                     command=lambda: CreateResourcesDialog(app, self.run))
+        self.create_btn.pack(side="left", padx=(px(6), 0))
         self.login_btn = ttk.Button(buttons, text="Login de usuario", command=self._user_login)
         self.login_btn.pack(side="left", padx=(px(6), 0))
         self.stop_btn = ttk.Button(buttons, text="Detener", command=lambda: app.stop(self.name))
@@ -896,6 +926,7 @@ class RunTab(ttk.Frame):
                         "ok" if ok and not LauncherApp._missing_user_login(run) else "warn")
         self.open_btn.configure(state="normal")
         self.stop_btn.configure(state="normal")
+        self.create_btn.configure(state="normal" if run.get("missing") else "disabled")
         self._show_login(run.get("login"))
 
     def _show_login(self, login):
@@ -906,7 +937,11 @@ class RunTab(ttk.Frame):
             self.login_btn.configure(state="disabled")
             return
         if not login["configured"]:
-            self.login_var.set(f"Login de usuario: no disponible. {login.get('warning') or ''}")
+            if any(m["id"] == "xsuaa" for m in self.run.get("missing") or []):
+                self.login_var.set("Login de usuario: no disponible. Falta el XSUAA propio (cf-dest-xsuaa): "
+                                   "se crea con «Crear instancias».")
+            else:
+                self.login_var.set(f"Login de usuario: no disponible. {login.get('warning') or ''}")
             self.login_label.configure(foreground=theme.MUTED)
             self.login_btn.configure(state="disabled")
             return
@@ -940,6 +975,7 @@ class RunTab(ttk.Frame):
         self.url_label.configure(foreground=theme.MUTED, cursor="")
         self.open_btn.configure(state="disabled")
         self.stop_btn.configure(state="disabled")
+        self.create_btn.configure(state="disabled")
         self.login_btn.configure(state="disabled")
         self.login_var.set("")
 
@@ -963,6 +999,99 @@ class RunTab(ttk.Frame):
             return
         for line in chunk.decode("utf-8", errors="replace").splitlines():
             write_log(self.text, line)
+
+
+class CreateResourcesDialog(tk.Toplevel):
+    """
+    Que le falta al space para que ande todo, y dos formas de crearlo:
+    solo lo marcado (`resources create`) o el .mtar entero (deploy).
+    Los textos de cada pieza vienen de /__health (lib/resources.js).
+    """
+
+    def __init__(self, app, run):
+        super().__init__(app)
+        self.app = app
+        self.run = run
+        self.title(f"Crear instancias — {run.get('title') or run['profile']}")
+        where = f"{run['org']} / {run['space']}"
+
+        box = ttk.Frame(self, padding=(px(18), px(14), px(18), px(16)))
+        box.pack(fill="both", expand=True)
+        wrap = px(560)
+        ttk.Label(box, text="Faltan piezas propias", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(box, text=f"Para que ande todo en {where} faltan estas. Marcá las que querés crear.",
+                  wraplength=wrap, justify="left").pack(anchor="w", pady=(px(2), px(8)))
+
+        # Una fila por pieza: checkbox con el nombre, y debajo que habilita y que crea.
+        self.checks = {}
+        for m in run.get("missing") or []:
+            var = tk.BooleanVar(value=True)
+            var.trace_add("write", lambda *_: self._sync())
+            self.checks[m["id"]] = var
+            ttk.Checkbutton(box, text=m["resource"], variable=var).pack(anchor="w", pady=(px(6), 0))
+            for label, text in (("Habilita", m["enables"]), ("Crea", m["creates"])):
+                ttk.Label(box, text=f"{label}: {text}", style="Hint.TLabel", wraplength=wrap - px(24),
+                          justify="left").pack(anchor="w", padx=(px(24), 0))
+
+        ttk.Separator(box).pack(fill="x", pady=(px(14), px(10)))
+        ttk.Label(box, text="¿Qué hace cada botón?", style="Section.TLabel").pack(anchor="w")
+        explain = (
+            ("Crear lo marcado",
+             "Crea solo las piezas marcadas, sueltas (cf create-service + key, o cf push para la app), con los "
+             "mismos nombres que el .mtar. Es lo mínimo y tarda poco. Quedan fuera del MTA: para borrarlas, "
+             "una por una (cf delete-service / cf delete)."),
+            ("Crear todo (deploy)",
+             "Despliega el MTA cf-dest completo: cf-dest-xsuaa, cf-dest-destination, cf-dest-connectivity y la "
+             "app cf-dest-app, aunque alguna no falte (crea las que no están y actualiza las que ya existen). "
+             "Tarda unos minutos. Queda todo junto y se borra con un solo comando: "
+             f"cf-proxy cf {run['profile']} -- undeploy cf-dest --delete-services -f"),
+        )
+        for title, text in explain:
+            ttk.Label(box, text=title, font=app.fonts["small_bold"]).pack(anchor="w", pady=(px(6), 0))
+            ttk.Label(box, text=text, style="Hint.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
+        if not app.mtar:
+            ttk.Label(box, text="No hay .mtar en el paquete: «Crear todo» no está disponible.",
+                      foreground=theme.ERR, wraplength=wrap).pack(anchor="w", pady=(px(4), 0))
+
+        ttk.Label(box, text=f"Se crea con la sesión del perfil {run['profile']}, en {where}. "
+                            "Después se reinicia el proxy para que las tome.",
+                  style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w", pady=(px(12), 0))
+
+        actions = ttk.Frame(box)
+        actions.pack(anchor="e", pady=(px(14), 0))
+        ttk.Button(actions, text="Cancelar", command=self.destroy).pack(side="left")
+        ttk.Button(actions, text="Crear todo (deploy)", command=self._deploy,
+                   state="normal" if app.mtar else "disabled").pack(side="left", padx=(px(8), 0))
+        self.selected_btn = ttk.Button(actions, text="Crear lo marcado", style="Accent.TButton",
+                                       command=self._create_selected)
+        self.selected_btn.pack(side="left", padx=(px(8), 0))
+        prepare_dialog(self, app, focus=self.selected_btn)
+
+    def _sync(self):
+        self.selected_btn.configure(state="normal" if self._selected() else "disabled")
+
+    def _selected(self):
+        return [i for i, var in self.checks.items() if var.get()]
+
+    def _profile(self):
+        return next((x for x in self.app.profiles if x["name"] == self.run["profile"]), None)
+
+    def _go(self, action):
+        """Cierra el dialogo, muestra el progreso en Actividad y al final reinicia el proxy."""
+        p = self._profile()
+        if not p:
+            messagebox.showerror("Sin perfil", f"No existe el perfil {self.run['profile']}.", parent=self)
+            return
+        self.destroy()
+        self.app.notebook.select(0)
+        action(p, then=lambda: self.app.restart(p["name"]))
+
+    def _create_selected(self):
+        ids = self._selected()
+        self._go(lambda p, then: self.app.create_resources(p, ids, then))
+
+    def _deploy(self):
+        self._go(self.app.deploy)
 
 
 class ProfileEditor(tk.Toplevel):

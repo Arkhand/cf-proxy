@@ -53,6 +53,7 @@ const { makeDestinationClient, makeTokenProvider } = require("./lib/destinations
 const { makeAuth } = require("./lib/auth");
 const { createProxyServer, probeTcp } = require("./lib/proxy");
 const sshTunnel = require("./lib/sshtunnel");
+const resources = require("./lib/resources");
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
@@ -443,6 +444,26 @@ async function main() {
 	ctx.connectivityNote = paso5.note;
 
 	/**
+	 * Que piezas propias faltan para tener todo andando (lib/resources.js).
+	 * Sale en /__health: el launcher ofrece crearlas. El xsuaa cuenta por
+	 * `auth`, que es el que se usa de verdad (un retarget no lo cambia).
+	 */
+	async function refreshMissing() {
+		const startedApps = ctx.connectivity ? [] : await cf.listStartedApps();
+		ctx.missing = resources.describe(resources.missing({
+			hasXsuaa: auth.configured,
+			hasConnectivity: Boolean(ctx.connTokenProvider),
+			onPremise: Boolean(ctx.connectivity),
+			startedApps
+		}));
+		if (ctx.missing.length) {
+			log(`  --  para tener todo faltan: ${ctx.missing.map((m) => m.resource).join(", ")}`);
+			log(`      Crearlas: ${CLI_HINT} resources create ${PROFILE.name} ${ctx.missing.map((m) => m.id).join(" ")}`);
+		}
+	}
+	await refreshMissing();
+
+	/**
 	 * Cambiar de space sin reiniciar (el org es el del perfil, fijo).
 	 *
 	 * Reapunta el CLI del perfil y rehace los pasos 2, 3 y 5: las
@@ -481,6 +502,7 @@ async function main() {
 		ctx.connectivityNote = conn.note;
 		ctx.cfTarget = { org, space, user: previous.user };
 		if (run) run.update({ space });
+		await refreshMissing();
 
 		log(`  OK  target: ${org} / ${space}\n`);
 		return { ok: true };
