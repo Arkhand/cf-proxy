@@ -152,6 +152,10 @@ async function main() {
 			`Volver a loguearse con: ${CLI_HINT} login ${PROFILE.name}`, runs.EXIT.MISMATCH);
 	}
 	const targeted = await cf.setTarget(PROFILE.org, PROFILE.space);
+	if (!targeted.ok && targeted.expired) {
+		fail(`La sesion de CF del perfil ${PROFILE.name} vencio.`,
+			`Loguearse con: ${CLI_HINT} login ${PROFILE.name}`, runs.EXIT.NO_SESSION);
+	}
 	if (!targeted.ok) {
 		fail(`No se pudo apuntar a ${PROFILE.org} / ${PROFILE.space}: ${targeted.error}`);
 	}

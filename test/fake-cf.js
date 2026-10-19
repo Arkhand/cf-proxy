@@ -51,6 +51,9 @@ switch (args[0]) {
 	case "target":
 		if (!s.logged) out("Not logged in. Use 'cf login' to log in.\nFAILED", 1);
 		if (flag("-o") === "org-inexistente") out(`Organization '${flag("-o")}' not found.\nFAILED`, 1);
+		// Como el cf real: `cf target` solo lee el config local; el token vencido
+		// aparece recien cuando hay que ir a la API (apuntar a un org/space).
+		if (flag("-o") && s.expired) out("FAILED\nThe token expired, was revoked, or the token ID is incorrect. Please log back in to re-authenticate.", 1);
 		if (flag("-o")) {
 			Object.assign(s, { org: flag("-o"), space: flag("-s") });
 			save();

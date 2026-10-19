@@ -78,6 +78,16 @@ profiles.add({ name: "acme", title: "ACME", api: "https://api.cf.eu10.hana.ondem
 	ok("y avisa que el org del perfil no existe", /org-inexistente/.test(json(wrong).warning || ""));
 	ok("targets anda despues de ese login", cli(["targets", "wrongorg", "--json"]).status === 0);
 
+	// --- sesion vencida: `cf target` pasa, pero apuntar al org falla ----------
+	const acmeConfig = path.join(profiles.sessionHomeOf(profiles.get("acme")), ".cf", "config.json");
+	const liveSession = fs.readFileSync(acmeConfig, "utf8");
+	fs.writeFileSync(acmeConfig, JSON.stringify({ ...JSON.parse(liveSession), expired: true }));
+	const expiredStart = node(path.join(root, "server.js"), ["--profile", "acme", "--no-open"]);
+	ok("server.js con token vencido sale con 4 (pide login, no error generico)", expiredStart.status === 4 && /login acme/.test(expiredStart.stderr));
+	const expiredWrapper = cli(["cf", "acme", "--", "services"]);
+	ok("el wrapper con token vencido sale con 4", expiredWrapper.status === 4 && /cf-proxy login acme/.test(expiredWrapper.stderr));
+	fs.writeFileSync(acmeConfig, liveSession);
+
 	// --- perfil desde un .cf-target --------------------------------------------
 	const proj = path.join(tmp, "proj");
 	fs.mkdirSync(proj);

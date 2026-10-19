@@ -338,6 +338,10 @@ async function main() {
 	// de este perfil, y deja el arranque deterministico aunque alguien haya
 	// cambiado de space desde la pagina en la corrida anterior.
 	const targeted = await cf.setTarget(PROFILE.org, PROFILE.space);
+	if (!targeted.ok && targeted.expired) {
+		fail(`La sesion de CF del perfil ${PROFILE.name} vencio.`,
+			`Loguearse con: ${CLI_HINT} login ${PROFILE.name}`, runs.EXIT.NO_SESSION);
+	}
 	if (!targeted.ok) {
 		fail(`No se pudo apuntar a ${PROFILE.org} / ${PROFILE.space}: ${targeted.error}`,
 			"Revisar el org/space del perfil, o el acceso del usuario a esa subcuenta.");

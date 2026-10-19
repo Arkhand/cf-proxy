@@ -662,6 +662,7 @@ async function cmdCf() {
 		// La copia es de esta corrida: el org/space del perfil se pone aca, no se
 		// hereda del ultimo login (que pudo ser de otro org del mismo usuario).
 		const targeted = await cf.setTarget(p.org, p.space);
+		if (!targeted.ok && targeted.expired) die(EXIT.NO_SESSION, `La sesion del perfil ${p.name} vencio.`, { hint: `cf-proxy login ${p.name}` });
 		if (!targeted.ok) die(EXIT.ERROR, `No se pudo apuntar a ${p.org} / ${p.space}: ${targeted.error}`);
 		where = `${session.api} / ${p.org} / ${p.space}`;
 	}
