@@ -249,6 +249,33 @@ Es solo lectura: no escribe en BTP ni en el backend. Ante un `401` con
 `WWW-Authenticate`, la página explica el caso típico de PrincipalPropagation
 (el Cloud Connector no envió el certificado del usuario).
 
+### Abrir SAP WebGUI (transacciones en el browser)
+
+Con una destination al S/4 (HTTP, con `sap-client`), WebGUI se abre en el
+browser poniendo el nombre de la destination delante del path:
+
+```
+http://localhost:3102/CN1CLNT030/sap/bc/gui/sap/its/webgui?sap-client=030&sap-language=EN&~transaction=CS03
+```
+
+No pide contraseña: entra con el usuario de la destination (o con el tuyo si
+es PrincipalPropagation y hay login en `/__login`). Para que ande, el proxy:
+
+- **Rutea los paths sin destination.** WebGUI pide sus recursos y postea a
+  `/sap/public/...` y `/sap(cz1...)/bc/gui/...`, sin el prefijo. Cuando una
+  respuesta HTML sale por `/<DESTINATION>/`, el proxy deja la cookie
+  `cf-proxy-dest`; un path cuyo primer segmento no es una destination va a la
+  de esa cookie, con el path entero. Sin la cookie, sigue el 404 de siempre.
+  OData y ADT (JSON/XML) no la reciben.
+- **Adapta las cookies de sesión del backend.** Saca `Domain` y `Secure`,
+  fuerza `Path=/` y pasa `SameSite=None` a `Lax`. Sin eso Chrome descarta
+  `SAP_SESSIONID_*` y `saplb*`, y el segundo request da `400 Session not found`.
+
+La cookie es una por browser: con WebGUI abierto en dos destinations a la vez,
+gana la última página abierta. El WebSocket de WebGUI
+(`/sap/bc/apc/sap/webgui_services`) no se proxya: la consola muestra el error y
+WebGUI sigue por HTTP (probado en CS03: pantalla inicial, ítems, segmentación).
+
 ### Endpoints propios
 
 - `GET /` — la página de diagnóstico.
