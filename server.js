@@ -208,7 +208,55 @@ async function openTunnel(remoteHost, remotePort) {
 		closeTunnel();
 		return opened;
 	}
+
+	// `cf ssh` puede morir solo (PC suspendida, corte de red, reinicio de la
+	// app). Sin esto el proxy seguia apuntando a un puerto muerto: ECONNREFUSED
+	// en cada pedido on-premise. Se marca caido y ensureTunnel lo reabre.
+	const child = opened.child;
+	child.once("exit", (code) => {
+		if (tunnelProcess !== child) {
+			return; // lo cerro closeTunnel a proposito
+		}
+		tunnelProcess = null;
+		if (run) run.update({ tunnelPid: null });
+		log(`  !!  El tunel SSH termino solo (codigo ${code}). Se reabre en el proximo pedido on-premise.`);
+	});
 	return { ok: true, appName, localPort };
+}
+
+// Destino del tunel en uso, para poder reabrirlo. null si no se usa tunel.
+let tunnelTarget = null;
+let reopening = null;
+
+/**
+ * PASO 5c - Reabrir el tunel si se cayo. Lo llama el proxy antes de cada
+ * pedido on-premise (ctx.ensureConnectivity). Si llegan varios pedidos juntos
+ * comparten el mismo intento; si falla, el proximo pedido lo vuelve a intentar.
+ */
+function ensureTunnel(ctx) {
+	if (!tunnelTarget || tunnelProcess) {
+		return Promise.resolve({ ok: true });
+	}
+	if (!reopening) {
+		reopening = (async () => {
+			log("  Reabriendo tunel SSH...");
+			const tunnel = await openTunnel(tunnelTarget.host, tunnelTarget.port);
+			if (!tunnel.ok) {
+				log(`  ERR  no se pudo reabrir el tunel SSH: ${tunnel.reason}`);
+				return {
+					ok: false,
+					error: `El tunel SSH al Connectivity Proxy se cayo y no se pudo reabrir: ${tunnel.reason} ` +
+						`Si vencio la sesion de CF: ${CLI_HINT} login ${PROFILE.name}.`
+				};
+			}
+			ctx.connectivity = { proxyHost: "127.0.0.1", proxyPort: tunnel.localPort };
+			log(`  OK  tunel SSH reabierto en localhost:${tunnel.localPort}`);
+			return { ok: true };
+		})().finally(() => {
+			reopening = null;
+		});
+	}
+	return reopening;
 }
 
 /**
@@ -218,6 +266,8 @@ async function openTunnel(remoteHost, remotePort) {
  * `note` explica por que no hay, para mostrarlo en /__health y en los 501.
  */
 async function resolveConnectivity(creds) {
+	tunnelTarget = null;
+
 	if (!creds) {
 		return {
 			connectivity: null,
@@ -262,6 +312,7 @@ async function resolveConnectivity(creds) {
 			fail("No se pudo abrir el tunel SSH.", tunnel.reason);
 		}
 
+		tunnelTarget = { host: realHost, port: realPort };
 		log(`  OK  Connectivity Proxy via tunel SSH (app ${tunnel.appName}) en localhost:${tunnel.localPort}`);
 		return { connectivity: { proxyHost: "127.0.0.1", proxyPort: tunnel.localPort }, note: "" };
 	}
@@ -375,6 +426,7 @@ async function main() {
 		connTokenProvider: null,
 		connectivityNote: "",
 		cfTarget: { org: session.org, space: session.space, user: session.user },
+		ensureConnectivity: () => ensureTunnel(ctx),
 		// Un perfil es una subcuenta: desde la pagina se cambia de space, no de org.
 		lockedOrg: PROFILE.org
 	};

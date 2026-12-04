@@ -18,6 +18,9 @@ const stub = {
 	list: async () => [{ name: "A", url: "https://a", auth: "NoAuthentication", proxyType: "Internet" }],
 	resolve: async (name) => {
 		calls.push({ fn: "resolve", name });
+		if (name === "ONPREM") {
+			return { config: { Name: name, URL: "http://s4.internal:44300/sap", Authentication: "NoAuthentication", ProxyType: "OnPremise" }, authTokens: [] };
+		}
 		if (name !== "EXISTE") { throw new Error(`La destination \`${name}\` no existe en este subaccount.`); }
 		// Host inexistente a proposito: el test verifica el diagnostico, no la red.
 		return { config: { Name: name, URL: "https://no-existe.invalid", Authentication: "NoAuthentication", ProxyType: "Internet" }, authTokens: [] };
@@ -215,6 +218,42 @@ server.listen(0, async () => {
 		r.json.stage === "resolve" && r.json.ok === false && /no existe en este subaccount/.test(r.json.error));
 	ok("/__test llamo al cliente de verdad", calls.some((c) => c.fn === "resolve" && c.name === "NO_EXISTE_TEST"));
 	ok("/__test nunca escribe", !calls.some((c) => c.fn === "create" || c.fn === "update" || c.fn === "remove"));
+
+	// --- tunel caido: se reabre antes de mandar un pedido on-premise ----------
+	// server.js provee ctx.ensureConnectivity; aca se imita: la primera vez no
+	// puede reabrir, la segunda apunta a un Connectivity Proxy falso nuevo.
+	const fakeConnProxy = http.createServer((req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ via: "proxy-nuevo", url: req.url }));
+	});
+	await new Promise((resolve) => fakeConnProxy.listen(0, "127.0.0.1", resolve));
+	let ensureCalls = 0;
+	let reopenWorks = false;
+	ctx.connectivity = { proxyHost: "127.0.0.1", proxyPort: 1 }; // puerto del tunel muerto
+	ctx.connTokenProvider = async () => "tok";
+	ctx.ensureConnectivity = async () => {
+		ensureCalls++;
+		if (!reopenWorks) return { ok: false, error: "No se pudo reabrir el tunel SSH: sesion vencida" };
+		ctx.connectivity = { proxyHost: "127.0.0.1", proxyPort: fakeConnProxy.address().port };
+		return { ok: true };
+	};
+
+	r = await call(port, "GET", "/ONPREM/x");
+	ok("on-prem con tunel irrecuperable da 502 con el motivo", r.status === 502 && /reabrir el tunel SSH: sesion vencida/.test(r.json.error));
+	reopenWorks = true;
+	r = await call(port, "GET", "/ONPREM/x");
+	ok("on-prem usa el tunel reabierto (lee ctx.connectivity despues de reabrir)", r.status === 200 && r.json.via === "proxy-nuevo");
+	ok("y le pide al Connectivity Proxy la URL absoluta del backend", r.json.url === "http://s4.internal:44300/sap/x");
+	ensureCalls = 0;
+	await call(port, "GET", "/EXISTE/x");
+	ok("una destination de Internet no toca el tunel", ensureCalls === 0);
+	ensureCalls = 0;
+	r = await call(port, "GET", "/__test/ONPREM");
+	ok("/__test tambien reabre el tunel antes de probar on-premise", ensureCalls === 1 && r.json.ok === true);
+	fakeConnProxy.close();
+	delete ctx.ensureConnectivity;
+	ctx.connectivity = null;
+	ctx.connTokenProvider = null;
 
 	// --- perfil: org fijo e identidad en /__health ----------------------------
 	// Como lo arma server.js: el org del perfil queda fijo y /__targets lista
