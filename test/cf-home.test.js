@@ -78,6 +78,23 @@ profiles.add({ name: "acme", title: "ACME", api: "https://api.cf.eu10.hana.ondem
 	ok("y avisa que el org del perfil no existe", /org-inexistente/.test(json(wrong).warning || ""));
 	ok("targets anda despues de ese login", cli(["targets", "wrongorg", "--json"]).status === 0);
 
+	// --- login con la contrasena guardada (la de cf-target y el launcher) ------
+	process.env.CF_TARGET_CRED_BACKEND = "file";
+	const credFile = path.join(process.env.CF_TARGET_HOME, "credentials.test.json");
+	profiles.add({ name: "stored", api: "https://api.cf.us20.hana.ondemand.com/", user: "Saved@Acme", auth: "password", org: "stored-org", space: "dev", port: 4715 });
+	fs.writeFileSync(credFile, JSON.stringify({ "cf-target:https://api.cf.us20.hana.ondemand.com:saved@acme": "good" }));
+	const before = calls().length;
+	const fromStore = cli(["login", "stored", "--json"], "");
+	ok("login sin flags usa la contrasena guardada", fromStore.status === 0 && json(fromStore).org === "stored-org");
+	ok("y avisa de donde la saco", json(fromStore).passwordFrom === "store");
+	const storedAuth = calls().slice(before).find((c) => c.args[0] === "auth");
+	ok("la guardada tampoco va en la linea de comandos", storedAuth && !storedAuth.args.includes("good"));
+
+	fs.writeFileSync(credFile, JSON.stringify({ "cf-target:https://api.cf.us20.hana.ondemand.com:saved@acme": "vieja" }));
+	const staleStore = cli(["login", "stored", "--json"], "");
+	ok("guardada rechazada -> 4, diciendo que es la guardada", staleStore.status === 4 && /guardada/.test(json(staleStore).error || ""));
+	delete process.env.CF_TARGET_CRED_BACKEND;
+
 	// --- sesion vencida: `cf target` pasa, pero apuntar al org falla ----------
 	const acmeConfig = path.join(profiles.sessionHomeOf(profiles.get("acme")), ".cf", "config.json");
 	const liveSession = fs.readFileSync(acmeConfig, "utf8");

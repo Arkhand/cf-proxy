@@ -109,6 +109,11 @@ space. Lo único que no va a funcionar sin el deploy es PrincipalPropagation.
   cambia la sesión global de `cf`: tu terminal sigue apuntando donde estaba, y
   dos clientes pueden correr a la vez. Los plugins (`multiapps`) se siguen
   leyendo de `~/.cf` vía `CF_PLUGIN_HOME`.
+- **Contraseña guardada:** con `auth password`, `login <p>` usa la contraseña
+  que cf-target o el launcher guardaron en el Administrador de credenciales de
+  Windows (`cf-target:<api>:<usuario>`) y no pregunta nada. Si no hay, la pide
+  `cf` en la terminal; si la guardada es rechazada, sale con 4 y no pregunta.
+  La guarda `cf-target login` o el launcher, no este comando.
 - **Perfil desde un proyecto:** `profiles add --from-target [--dir <carpeta>]`
   toma api/org/space/usuario del `.cf-target` del proyecto.
 - **Una corrida por perfil.** `start` de un perfil que ya corre devuelve su URL

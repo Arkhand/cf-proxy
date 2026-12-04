@@ -19,8 +19,9 @@
  *   profiles edit <p> [mismos flags]          (el nombre no se cambia)
  *   profiles save                              alta o edicion con el JSON por stdin (launcher)
  *   profiles remove <p>
- *   login <p>                                  login interactivo en el CF_HOME del perfil
- *         [--sso-passcode X | --password-stdin]
+ *   login <p>                                  login en el CF_HOME del perfil; con auth password usa
+ *         [--sso-passcode X | --password-stdin]   la contrasena guardada (cf-target/launcher) si hay,
+ *                                              si no la pide cf en la terminal
  *   targets <p>                                orgs/spaces que ve la sesion del perfil
  *   start <p> [--no-open] [--timeout 180]      arranca en segundo plano (idempotente)
  *   stop <p>
@@ -48,6 +49,7 @@ const sessions = require("../lib/sessions");
 const targetfile = require("../lib/targetfile");
 const tunnels = require("../lib/tunnels");
 const resources = require("../lib/resources");
+const credstore = require("../lib/credstore");
 
 /**
  * cf de este comando en una copia privada de la sesion del perfil. Al salir
@@ -235,6 +237,10 @@ async function cmdLogin() {
 	useSession(p, { replace: true });
 	const withTarget = p.org && p.space ? { org: p.org, space: p.space } : {};
 	let failure = null;
+	// La que guardaron cf-target o el launcher para este api + usuario.
+	const stored = !flags["sso-passcode"] && !flags["password-stdin"] && p.auth !== "sso" && p.user
+		? credstore.getPassword(p.api, p.user)
+		: null;
 
 	if (typeof flags["sso-passcode"] === "string") {
 		const res = await cf.login({ api: p.api, passcode: flags["sso-passcode"], ...withTarget });
@@ -243,6 +249,12 @@ async function cmdLogin() {
 		const password = (await readStdin()).replace(/\r?\n$/, "");
 		const res = await cf.login({ api: p.api, user: p.user, password, ...withTarget });
 		if (!res.ok) die(EXIT.NO_SESSION, res.error);
+	} else if (stored) {
+		const res = await cf.login({ api: p.api, user: p.user, password: stored, ...withTarget });
+		if (!res.ok) {
+			die(EXIT.NO_SESSION, `La contrasena guardada para ${p.user} fue rechazada (${res.error}). ` +
+				`Actualizarla con \`cf-target login\` o desde el launcher.`);
+		}
 	} else {
 		// Interactivo: `cf` pide lo que falte (contrasena, passcode SSO) en esta terminal.
 		const args = ["login", "-a", p.api];
@@ -267,7 +279,8 @@ async function cmdLogin() {
 	const warning = p.org && session.org !== p.org
 		? `Login OK, pero el org ${p.org} del perfil no existe para ${session.user} en ${p.api}. Elegir el org correcto (cf-proxy targets ${p.name}).`
 		: null;
-	done({ profile: p.name, user: session.user, api: session.api, org: session.org, space: session.space, warning },
+	const passwordFrom = flags["password-stdin"] ? "stdin" : stored ? "store" : null;
+	done({ profile: p.name, user: session.user, api: session.api, org: session.org, space: session.space, passwordFrom, warning },
 		() => {
 			console.log(`OK  ${p.name}: ${session.user} -> ${session.org || "?"} / ${session.space || "?"}`);
 			if (warning) console.log(`!!  ${warning}`);
